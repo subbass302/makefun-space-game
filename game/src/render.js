@@ -3,12 +3,21 @@
 // All art is drawn with canvas paths (no external assets), so the game
 // works offline and every frame is reproducible from the game state.
 
-import { WORLD_W, WORLD_H, chartables, quotaMet } from './logic.js';
+import { WORLD_W, WORLD_H, chartables, quotaMet, routeForecast, contractProgress, sectorName, TRAITS } from './logic.js';
 
 const STAR_LAYERS = [
-  { count: 90, par: 0.25, size: 1.1, alpha: 0.5 },
-  { count: 60, par: 0.5, size: 1.7, alpha: 0.75 },
-  { count: 34, par: 0.8, size: 2.4, alpha: 0.95 },
+  { count: 150, par: 0.25, size: 1.15, alpha: 0.55 },
+  { count: 100, par: 0.5, size: 1.8, alpha: 0.8 },
+  { count: 58, par: 0.8, size: 2.5, alpha: 0.95 },
+];
+
+// Nebula palettes per sector, so each leg of the trip home has its own sky.
+const SECTOR_HUES = [
+  [222, 262, 188, 292, 210],
+  [18, 38, 262, 340, 24],
+  [160, 190, 150, 210, 175],
+  [262, 292, 230, 320, 275],
+  [205, 45, 188, 262, 220],
 ];
 
 // Deterministic starfield per sector (visual only; separate from logic RNG).
@@ -30,12 +39,13 @@ function starfield(sector) {
     layers.push({ ...L, stars });
   }
   const nebulae = [];
-  for (let i = 0; i < 5; i++) {
+  const hues = SECTOR_HUES[(Math.max(1, sector) - 1) % SECTOR_HUES.length];
+  for (let i = 0; i < 8; i++) {
     nebulae.push({
       x: rnd() * WORLD_W,
       y: rnd() * WORLD_H,
-      r: 220 + rnd() * 320,
-      hue: [222, 262, 188, 292, 210][i % 5],
+      r: 200 + rnd() * 340,
+      hue: hues[i % hues.length],
     });
   }
   return { layers, nebulae };
@@ -53,6 +63,7 @@ export class Renderer {
     this.particles = [];
     this.popups = [];
     this.pulses = [];
+    this.trail = [];
     this.field = null;
     this.fieldSector = -1;
     this.shake = 0;
@@ -97,7 +108,10 @@ export class Renderer {
     for (const e of events) {
       if (e.type === 'chart') {
         this.burst(e.x, e.y, e.kind === 'anomaly' ? '#d8b4fe' : '#7dd3fc', 22, 120);
-        this.popup(e.x, e.y - 30, 'Charted ' + e.name, '#bae6fd');
+        const trait = TRAITS[e.trait];
+        this.popup(e.x, e.y - 30, 'Charted ' + e.name + (trait ? ' · ' + trait.short : ''), '#bae6fd');
+      } else if (e.type === 'contract') {
+        this.popup(this.camX + this.w / 2, this.camY + 90, 'Contract met +' + e.bonus, '#6ee7b7');
       } else if (e.type === 'core') {
         this.burst(e.x, e.y, '#fde68a', 12, 90);
         this.popup(e.x, e.y - 18, '+core', '#fde68a');
@@ -163,7 +177,7 @@ export class Renderer {
       const y = n.y - camY * 0.4;
       if (x < -n.r || y < -n.r || x > this.w + n.r || y > this.h + n.r) continue;
       const g = ctx.createRadialGradient(x, y, 0, x, y, n.r);
-      g.addColorStop(0, 'hsla(' + n.hue + ',85%,62%,0.16)');
+      g.addColorStop(0, 'hsla(' + n.hue + ',85%,62%,0.24)');
       g.addColorStop(1, 'hsla(' + n.hue + ',85%,62%,0)');
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -299,8 +313,75 @@ export class Renderer {
       ctx.stroke();
     }
 
+    // charting beams: a live survey link from probe to the world being
+    // charted, with orbiting survey sparks — charting is the core verb,
+    // so it should read as an action, not a timer.
+    for (const c of chartables(s)) {
+      if (c.charted || !c.revealed || c.progress <= 0) continue;
+      const cx = toX(c.x);
+      const cy = toY(c.y);
+      const sx = toX(ship.x);
+      const sy = toY(ship.y);
+      ctx.strokeStyle = 'rgba(56,189,248,0.65)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 5]);
+      ctx.lineDashOffset = -this.frame * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(cx, cy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (let i = 0; i < 3; i++) {
+        const ang = this.frame * 0.045 + (i * Math.PI * 2) / 3;
+        const rr = c.r + 74;
+        ctx.fillStyle = '#7dd3fc';
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(ang) * rr, cy + Math.sin(ang) * rr, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // the advertised route: a faint dashed line to the forecast target
+    const forecast = s.phase === 'play' ? routeForecast(s) : null;
+    if (forecast) {
+      const tx = toX(forecast.target.x);
+      const ty = toY(forecast.target.y);
+      ctx.strokeStyle = forecast.kind === 'gate' ? 'rgba(52,211,153,0.5)' : 'rgba(251,191,36,0.42)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3, 9]);
+      ctx.lineDashOffset = -this.frame * 0.35;
+      ctx.beginPath();
+      ctx.moveTo(toX(ship.x), toY(ship.y));
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = forecast.kind === 'gate' ? '#34d399' : '#fbbf24';
+      ctx.lineWidth = 2;
+      const rr = (forecast.target.r || 14) + 16 + Math.sin(this.frame * 0.07) * 2;
+      ctx.beginPath();
+      ctx.arc(tx, ty, rr, this.frame * 0.02, this.frame * 0.02 + Math.PI * 1.4);
+      ctx.stroke();
+    }
+
     // objective arrow (edge pointer to current goal)
     this.drawObjectiveArrow(s, toX, toY);
+
+    // engine trail: recent positions fade behind the probe, so thrust and
+    // drift read at a glance in stills as well as in motion.
+    const speed = Math.hypot(ship.vx, ship.vy);
+    this.trail.push({ x: ship.x, y: ship.y, hot: ship.thrusting || speed > 60 });
+    if (this.trail.length > 30) this.trail.shift();
+    for (let i = 1; i < this.trail.length; i++) {
+      const a = this.trail[i - 1];
+      const b = this.trail[i];
+      const f = i / this.trail.length;
+      ctx.strokeStyle = b.hot ? 'rgba(56,189,248,' + (f * 0.55) + ')' : 'rgba(148,197,255,' + (f * 0.3) + ')';
+      ctx.lineWidth = 1 + f * 3.4;
+      ctx.beginPath();
+      ctx.moveTo(toX(a.x), toY(a.y));
+      ctx.lineTo(toX(b.x), toY(b.y));
+      ctx.stroke();
+    }
 
     // ship
     this.drawShip(toX(ship.x), toY(ship.y), s);
@@ -382,6 +463,14 @@ export class Renderer {
   drawPlanet(x, y, c) {
     const ctx = this.ctx;
     if (x < -140 || y < -140 || x > this.w + 140 || y > this.h + 140) return;
+    // atmosphere glow behind the disc
+    const glow = ctx.createRadialGradient(x, y, c.r * 0.8, x, y, c.r * 1.9);
+    glow.addColorStop(0, 'hsla(' + c.hue + ',80%,65%,0.28)');
+    glow.addColorStop(1, 'hsla(' + c.hue + ',80%,65%,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(x, y, c.r * 1.9, 0, Math.PI * 2);
+    ctx.fill();
     const g = ctx.createRadialGradient(x - c.r * 0.35, y - c.r * 0.35, c.r * 0.15, x, y, c.r);
     g.addColorStop(0, 'hsl(' + c.hue + ',75%,72%)');
     g.addColorStop(0.55, 'hsl(' + c.hue + ',65%,48%)');
@@ -390,7 +479,8 @@ export class Renderer {
     ctx.beginPath();
     ctx.arc(x, y, c.r, 0, Math.PI * 2);
     ctx.fill();
-    // surface bands
+    // surface bands, continents and craters, placed from a name hash so a
+    // given world always wears the same face
     ctx.save();
     ctx.beginPath();
     ctx.arc(x, y, c.r, 0, Math.PI * 2);
@@ -400,6 +490,32 @@ export class Renderer {
     ctx.fillRect(x - c.r, y + c.r * 0.18, c.r * 2, c.r * 0.16);
     ctx.fillStyle = 'rgba(0,0,0,0.16)';
     ctx.fillRect(x - c.r, y - c.r * 0.05, c.r * 2, c.r * 0.14);
+    let h = 0;
+    for (let i = 0; i < c.name.length; i++) h = (h * 31 + c.name.charCodeAt(i)) >>> 0;
+    const rnd = () => {
+      h = (Math.imul(h, 1664525) + 1013904223) >>> 0;
+      return h / 4294967296;
+    };
+    ctx.fillStyle = 'hsla(' + ((c.hue + 40) % 360) + ',55%,30%,0.5)';
+    for (let i = 0; i < 4; i++) {
+      const cx = x + (rnd() - 0.5) * c.r * 1.3;
+      const cy = y + (rnd() - 0.5) * c.r * 1.3;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, c.r * (0.16 + rnd() * 0.2), c.r * (0.1 + rnd() * 0.14), rnd() * 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.arc(x + (rnd() - 0.5) * c.r * 1.4, y + (rnd() - 0.5) * c.r * 1.4, c.r * (0.07 + rnd() * 0.08), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // terminator shading on the dark limb
+    const term = ctx.createLinearGradient(x - c.r, y, x + c.r, y);
+    term.addColorStop(0.55, 'rgba(0,0,0,0)');
+    term.addColorStop(1, 'rgba(2,4,16,0.42)');
+    ctx.fillStyle = term;
+    ctx.fillRect(x - c.r, y - c.r, c.r * 2, c.r * 2);
     ctx.restore();
     if (c.ring) {
       ctx.strokeStyle = 'hsla(' + c.hue + ',70%,80%,0.75)';
@@ -407,9 +523,15 @@ export class Renderer {
       ctx.beginPath();
       ctx.ellipse(x, y, c.r * 1.55, c.r * 0.42, -0.32, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.strokeStyle = 'hsla(' + c.hue + ',70%,85%,0.4)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(x, y, c.r * 1.78, c.r * 0.5, -0.32, 0, Math.PI * 2);
+      ctx.stroke();
     }
     this.drawChartRing(x, y, c);
-    this.label(x, y + c.r + 16, c.charted ? '✓ ' + c.name : c.name, c.charted ? '#6ee7b7' : '#cbd5e1');
+    const trait = TRAITS[c.trait];
+    this.label(x, y + c.r + 16, (c.charted ? '✓ ' : '') + c.name + (trait && !c.charted ? ' · ' + trait.label : ''), c.charted ? '#6ee7b7' : '#cbd5e1');
   }
 
   drawAnomaly(x, y, c) {
@@ -446,7 +568,7 @@ export class Renderer {
     }
     ctx.restore();
     this.drawChartRing(x, y, c);
-    this.label(x, y + c.r + 18, c.charted ? '✓ ' + c.name : c.name, c.charted ? '#6ee7b7' : '#e9d5ff');
+    this.label(x, y + c.r + 18, (c.charted ? '✓ ' : '') + c.name + (c.charted ? '' : ' · Wild magnetosphere'), c.charted ? '#6ee7b7' : '#e9d5ff');
   }
 
   drawChartRing(x, y, c) {
@@ -546,9 +668,11 @@ export class Renderer {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(ship.angle);
-    // thruster flame
-    if (ship.thrusting) {
-      const len = ship.boosting ? 30 : 19;
+    // thruster flame: full flame under thrust, a short drift plume while
+    // coasting fast, so both thrust and drift read in a still frame
+    const speedNow = Math.hypot(ship.vx, ship.vy);
+    if (ship.thrusting || speedNow > 55) {
+      const len = ship.boosting ? 34 : ship.thrusting ? 22 : 11;
       const flick = Math.sin(this.frame * 0.9) * 3;
       const g = ctx.createLinearGradient(-12, 0, -12 - len - flick, 0);
       g.addColorStop(0, ship.boosting ? '#fbbf24' : '#38bdf8');
@@ -635,11 +759,11 @@ export class Renderer {
       ctx.fillText('Scan ready (Space)', 18, 116);
     }
 
-    // sector + quota, top center
+    // sector + quota + route forecast + contract, top center
     ctx.textAlign = 'center';
     ctx.font = '800 17px system-ui, sans-serif';
     ctx.fillStyle = '#f1f5f9';
-    ctx.fillText('Sector ' + s.sector + (s.endless ? ' (endless)' : ' / 5'), this.w / 2, 26);
+    ctx.fillText('Sector ' + s.sector + (s.endless ? ' (endless)' : ' / 5') + ' — ' + sectorName(s.sector), this.w / 2, 26);
     ctx.font = '600 13px system-ui, sans-serif';
     ctx.fillStyle = quotaMet(s) ? '#6ee7b7' : '#fbbf24';
     ctx.fillText(
@@ -649,6 +773,28 @@ export class Renderer {
       this.w / 2,
       46
     );
+    if (s.phase === 'play' && this.w >= 640) {
+      const forecast = routeForecast(s);
+      const contract = contractProgress(s);
+      ctx.font = '600 11.5px system-ui, sans-serif';
+      if (forecast) {
+        const trait = forecast.trait ? TRAITS[forecast.trait] : null;
+        ctx.fillStyle = '#bae6fd';
+        ctx.fillText(
+          'Route → ' + forecast.name + (trait ? ' (' + trait.short + ')' : '') +
+          ' · ' + forecast.distM + 'm · ≈' + forecast.fuelEst + ' fuel' +
+          ' · par bonus +' + forecast.parBonus,
+          this.w / 2,
+          63
+        );
+      }
+      ctx.fillStyle = contract.done ? '#6ee7b7' : '#c4b5fd';
+      ctx.fillText(
+        contract.text + ' +' + contract.bonus + ' — ' + contract.note,
+        this.w / 2,
+        79
+      );
+    }
 
     // score top right
     ctx.textAlign = 'right';
@@ -664,7 +810,7 @@ export class Renderer {
 
   drawMinimap(s) {
     const ctx = this.ctx;
-    const mw = 150;
+    const mw = this.w >= 640 ? 190 : 150;
     const mh = Math.round((mw * WORLD_H) / WORLD_W);
     const x0 = this.w - mw - 14;
     const y0 = this.h - mh - 14;
@@ -672,13 +818,36 @@ export class Renderer {
     ctx.fillRect(x0 - 3, y0 - 3, mw + 6, mh + 6);
     ctx.strokeStyle = 'rgba(125,211,252,0.4)';
     ctx.strokeRect(x0, y0, mw, mh);
+    ctx.textAlign = 'left';
+    ctx.font = '800 9px system-ui, sans-serif';
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fillText('CHART — ' + sectorName(s.sector).toUpperCase(), x0 + 4, y0 + 11);
     const px = (x) => x0 + (x / WORLD_W) * mw;
     const py = (y) => y0 + (y / WORLD_H) * mh;
+    // the advertised route, drawn on the chart as well as in the world
+    const forecast = s.phase === 'play' ? routeForecast(s) : null;
+    if (forecast) {
+      ctx.strokeStyle = 'rgba(251,191,36,0.75)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(px(s.ship.x), py(s.ship.y));
+      ctx.lineTo(px(forecast.target.x), py(forecast.target.y));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    for (const well of s.world.wells) {
+      ctx.strokeStyle = '#c084fc';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(px(well.x), py(well.y), 3.6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     for (const c of chartables(s)) {
       if (!c.revealed) continue;
-      ctx.fillStyle = c.charted ? '#34d399' : c.kind === 'anomaly' ? '#c084fc' : '#7dd3fc';
+      ctx.fillStyle = c.charted ? '#34d399' : c.kind === 'anomaly' ? '#c084fc' : c.trait === 'rich' ? '#fbbf24' : '#7dd3fc';
       ctx.beginPath();
-      ctx.arc(px(c.x), py(c.y), 2.6, 0, Math.PI * 2);
+      ctx.arc(px(c.x), py(c.y), 3, 0, Math.PI * 2);
       ctx.fill();
     }
     for (const core of s.world.cores) {

@@ -3,7 +3,7 @@
 
 import {
   createGame, startRun, step, chooseUpgrade, continueEndless,
-  autopilotInput, UPGRADES, SECTORS_TO_WIN,
+  autopilotInput, UPGRADES, SECTORS_TO_WIN, sectorName, contractProgress,
 } from './logic.js';
 import { Renderer } from './render.js';
 import { stageShot } from './shots.js';
@@ -210,12 +210,12 @@ export function boot() {
     startRun(state);
     paused = false;
     show(null);
-    banner('Sector 1 — chart ' + state.world.cfg.quota + ' worlds to open the gate');
+    banner('Sector 1 — ' + sectorName(1) + ': chart ' + state.world.cfg.quota + ' worlds · ' + contractProgress(state).text);
   }
   function pickUpgrade(id) {
     chooseUpgrade(state, id);
     show(null);
-    banner('Sector ' + state.sector + ' — chart ' + state.world.cfg.quota + ' worlds');
+    banner('Sector ' + state.sector + ' — ' + sectorName(state.sector) + ': chart ' + state.world.cfg.quota + ' worlds · ' + contractProgress(state).text);
   }
   function togglePause() {
     if (state.phase !== 'play') return;
@@ -304,9 +304,11 @@ export function boot() {
     stageShot(state, shot, renderer);
     // Snap the camera onto the ship and draw a short burst of frames so the
     // still shows a settled, lived-in scene rather than the first frame.
+    // Kept short so scan pulses, trails and popups staged by shots.js are
+    // still alive in the captured frame.
     renderer.camX = Math.max(0, Math.min(2400 - renderer.w, state.ship.x - renderer.w / 2));
     renderer.camY = Math.max(0, Math.min(1600 - renderer.h, state.ship.y - renderer.h / 2));
-    for (let i = 0; i < 45; i++) renderer.draw(state);
+    for (let i = 0; i < 10; i++) renderer.draw(state);
     document.body.classList.add('shot-mode');
     show(null);
     if (shot === 'start') show(ui.start);

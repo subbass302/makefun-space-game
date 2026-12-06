@@ -3,7 +3,11 @@
 // You pilot a survey probe through uncharted sectors. Fly close to planets
 // and anomalies to chart them, scoop star cores for fuel and energy, dodge
 // asteroids and gravity wells, and reach the jump gate once the sector's
-// chart quota is met. Clear five sectors to reach the home beacon.
+// chart quota is met. Clear five sectors to reach the home beacon. Worlds
+// carry traits (rich worlds refuel you, swift worlds chart fast, calm
+// worlds pay bonus score, anomalies surge energy) and each sector posts
+// an optional contract, so the route through a sector is a real decision
+// priced in fuel — routeForecast() puts that price on the HUD.
 //
 // Everything here is deterministic: a seeded RNG drives sector generation,
 // the simulation advances in fixed 1/60s ticks, and the same seed plus the
@@ -64,6 +68,43 @@ function dist2(ax, ay, bx, by) {
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+// ---------- sector themes & world traits ----------
+
+// Each sector has a name and a nebula palette (render.js reads the palette
+// index from the sector number), so the five legs of the trip home feel
+// like different places rather than the same field five times.
+export const SECTOR_NAMES = [
+  'First Reach', 'Ember Reach', 'Glass Expanse', 'Hollow Deep', 'Homeward Dark',
+];
+
+export function sectorName(sector) {
+  const s = Math.max(1, sector);
+  if (s <= SECTOR_NAMES.length) return SECTOR_NAMES[s - 1];
+  return 'Uncharted ' + s;
+}
+
+// Every chartable world carries a trait, shown on its label and in the
+// survey log, so the order you chart worlds in is a real route decision:
+// a rich world refuels you, a swift world is quick to chart, a calm world
+// pays bonus score, and anomalies (wild) surge your energy.
+export const TRAITS = {
+  rich: { label: 'Rich seams', short: '+14 fuel', chartMult: 1, scoreBonus: 0, fuel: 14, energy: 0 },
+  swift: { label: 'Thin atmosphere', short: 'fast chart', chartMult: 1.45, scoreBonus: 0, fuel: 0, energy: 0 },
+  calm: { label: 'Calm anchor', short: '+80 score', chartMult: 1, scoreBonus: 80, fuel: 0, energy: 0 },
+  wild: { label: 'Wild magnetosphere', short: '+30 energy', chartMult: 1, scoreBonus: 60, fuel: 0, energy: 30 },
+};
+const PLANET_TRAITS = ['rich', 'swift', 'calm'];
+
+// One optional contract per sector: a side objective worth bonus score,
+// shown in the HUD with live progress. It rewards detours the quota alone
+// would never justify.
+export function sectorContract(sector) {
+  const kind = ((Math.max(1, sector) - 1) % 3 + 3) % 3;
+  if (kind === 0) return { id: 'anomaly', text: 'Contract: chart an anomaly', bonus: 300 };
+  if (kind === 1) return { id: 'clean', text: 'Contract: clear with hull 80+', bonus: 300 };
+  return { id: 'cores', text: 'Contract: scoop 3 star cores', bonus: 300 };
 }
 
 // ---------- upgrades ----------
@@ -203,6 +244,7 @@ export function generateSector(sector, seed) {
       hue: rngInt(rng, 0, 359),
       ring: rng() < 0.35,
       name: PLANET_NAMES[(sector * 7 + i * 3) % PLANET_NAMES.length] + '-' + (sector * 10 + i + 1),
+      trait: PLANET_TRAITS[rngInt(rng, 0, PLANET_TRAITS.length - 1)],
       charted: false,
       progress: 0,
       revealed: true,
@@ -220,6 +262,7 @@ export function generateSector(sector, seed) {
       r: rngRange(rng, 20, 30),
       hue: rngInt(rng, 250, 320),
       name: ANOMALY_NAMES[(sector * 3 + i * 5) % ANOMALY_NAMES.length],
+      trait: 'wild',
       charted: false,
       progress: 0,
       revealed: false,
@@ -349,6 +392,10 @@ function loadSector(s, sector) {
   s.ship.strandedTicks = 0;
   s.ship.shieldUp = s.mods.shield;
   s.chartedThisSector = 0;
+  s.coresThisSector = 0;
+  s.anomalyThisSector = false;
+  s.contract = sectorContract(sector);
+  s.contractMet = false;
   s.offers = [];
 }
 
@@ -368,6 +415,62 @@ export function chartables(s) {
 
 export function quotaMet(s) {
   return s.chartedThisSector >= s.world.cfg.quota;
+}
+
+// The route the HUD advertises: where the probe should head next, how far
+// it is, and roughly what the leg costs in fuel at cruise thrust. Fuel is
+// the resource that makes routes matter, so the forecast prices the leg
+// before the player commits to it.
+export function routeForecast(s) {
+  const ship = s.ship;
+  let target = null;
+  let kind = 'world';
+  if (s.world.gate.open) {
+    target = s.world.gate;
+    kind = 'gate';
+  } else if (ship.fuel < 30) {
+    let best = Infinity;
+    for (const c of s.world.cores) {
+      if (c.taken) continue;
+      const d = dist2(ship.x, ship.y, c.x, c.y);
+      if (d < best) { best = d; target = c; }
+    }
+    kind = 'core';
+  }
+  if (!target) {
+    let best = Infinity;
+    for (const c of chartables(s)) {
+      if (c.charted || !c.revealed) continue;
+      // the world under the survey beam right now is not the "next leg"
+      if (c.progress > 0.05 && dist2(ship.x, ship.y, c.x, c.y) < (c.r + 90) * (c.r + 90)) continue;
+      // a rich world is worth a detour when the tank is low
+      const w = c.trait === 'rich' && ship.fuel < 65 ? 0.62 : 1;
+      const d = dist2(ship.x, ship.y, c.x, c.y) * w;
+      if (d < best) { best = d; target = c; }
+    }
+  }
+  if (!target) return null;
+  const units = Math.hypot(target.x - ship.x, target.y - ship.y);
+  const cruiseSeconds = units / 175;
+  const fuelEst = Math.max(1, Math.round(cruiseSeconds * (FUEL_IDLE_DRAIN + FUEL_THRUST_DRAIN * 0.72) * s.mods.fuelDrain));
+  const parLeft = Math.max(0, Math.round((PAR_SECONDS - s.sectorTick / 60) * 2));
+  return {
+    target,
+    kind,
+    name: kind === 'gate' ? 'Jump gate' : kind === 'core' ? 'Star core' : target.name,
+    trait: target.trait || null,
+    distM: Math.round(units / 10),
+    fuelEst,
+    parBonus: parLeft,
+  };
+}
+
+// Live contract progress for the HUD: done flag plus a short progress note.
+export function contractProgress(s) {
+  const contract = s.contract || sectorContract(s.sector);
+  if (contract.id === 'anomaly') return { text: contract.text, note: s.anomalyThisSector ? 'done' : 'scan to find one', done: !!s.anomalyThisSector, bonus: contract.bonus };
+  if (contract.id === 'clean') return { text: contract.text, note: 'hull ' + Math.ceil(s.ship.hull), done: s.ship.hull >= 80, bonus: contract.bonus };
+  return { text: contract.text, note: Math.min(3, s.coresThisSector || 0) + '/3', done: (s.coresThisSector || 0) >= 3, bonus: contract.bonus };
 }
 
 function pushLog(s, text, kind) {
@@ -482,17 +585,21 @@ export function step(s, input) {
     if (c.charted || !c.revealed) continue;
     const chartR = c.r + 74;
     if (dist2(ship.x, ship.y, c.x, c.y) < chartR * chartR) {
-      c.progress += CHART_RATE * s.mods.chartRate;
+      const trait = TRAITS[c.trait] || TRAITS.calm;
+      c.progress += CHART_RATE * s.mods.chartRate * trait.chartMult;
       if (c.progress >= 1) {
         c.progress = 1;
         c.charted = true;
         s.chartedThisSector++;
         s.chartedTotal++;
+        if (c.kind === 'anomaly') s.anomalyThisSector = true;
         s.combo = Math.min(2.5, s.combo + 0.25);
         s.bestCombo = Math.max(s.bestCombo, s.combo);
-        const pts = addScore(s, c.kind === 'anomaly' ? 150 : 100, c.x, c.y, c.name);
-        pushLog(s, 'Charted ' + c.name + ' +' + pts, c.kind);
-        s.events.push({ type: 'chart', x: c.x, y: c.y, name: c.name, kind: c.kind });
+        const pts = addScore(s, (c.kind === 'anomaly' ? 150 : 100) + trait.scoreBonus, c.x, c.y, c.name);
+        if (trait.fuel) ship.fuel = clamp(ship.fuel + trait.fuel, 0, ship.maxFuel);
+        if (trait.energy) ship.energy = clamp(ship.energy + trait.energy, 0, ship.maxEnergy);
+        pushLog(s, 'Charted ' + c.name + ' +' + pts + ' · ' + trait.short, c.kind);
+        s.events.push({ type: 'chart', x: c.x, y: c.y, name: c.name, kind: c.kind, trait: c.trait });
         if (quotaMet(s) && !w.gate.open) {
           w.gate.open = true;
           s.events.push({ type: 'gateOpen', x: w.gate.x, y: w.gate.y });
@@ -509,6 +616,7 @@ export function step(s, input) {
     if (dist2(ship.x, ship.y, core.x, core.y) < (SHIP_R + core.r + 4) * (SHIP_R + core.r + 4)) {
       core.taken = true;
       s.coresTotal++;
+      s.coresThisSector++;
       ship.fuel = clamp(ship.fuel + CORE_FUEL * s.mods.coreFuel, 0, ship.maxFuel);
       ship.energy = clamp(ship.energy + CORE_ENERGY, 0, ship.maxEnergy);
       addScore(s, 25, core.x, core.y, 'Star core');
@@ -589,6 +697,18 @@ function completeSector(s) {
   s.lastSectorBonus = 250 + timeBonus + hullBonus;
   s.score += s.lastSectorBonus;
   pushLog(s, 'Sector ' + s.sector + ' route charted +' + s.lastSectorBonus, 'sector');
+  // the sector contract pays out on clear, judged on what the run did
+  const contract = s.contract || sectorContract(s.sector);
+  s.contractMet =
+    (contract.id === 'anomaly' && s.anomalyThisSector) ||
+    (contract.id === 'clean' && s.ship.hull >= 80) ||
+    (contract.id === 'cores' && s.coresThisSector >= 3);
+  if (s.contractMet) {
+    s.score += contract.bonus;
+    s.lastSectorBonus += contract.bonus;
+    pushLog(s, 'Contract met +' + contract.bonus, 'sector');
+    s.events.push({ type: 'contract', bonus: contract.bonus });
+  }
   s.events.push({ type: 'sectorClear', sector: s.sector, bonus: s.lastSectorBonus, timeBonus, hullBonus });
   if (s.sector >= SECTORS_TO_WIN && !s.endless) {
     s.phase = 'win';
@@ -648,7 +768,9 @@ export function autopilotInput(s) {
     let best = Infinity;
     for (const c of chartables(s)) {
       if (c.charted) continue;
-      const d = dist2(ship.x, ship.y, c.x, c.y);
+      // detour to a rich world when the tank is low: charting it refuels
+      const w = c.trait === 'rich' && ship.fuel < 60 ? 0.6 : 1;
+      const d = dist2(ship.x, ship.y, c.x, c.y) * w;
       if (d < best) { best = d; target = c; }
     }
   }
