@@ -4,7 +4,9 @@
 //
 // Nebula Drift is a space-exploration game: pilot a survey probe through
 // five uncharted sectors, chart planets and anomalies, scoop star cores for
-// fuel, dodge asteroids and gravity wells, and reach the home beacon.
+// fuel, dodge asteroids and gravity wells, and reach the home beacon. The
+// route board prices each candidate leg (fuel, payout, chart time, corridor
+// risk) and the player pins the route they mean to fly.
 //
 // Play locally with `node serve.ts`, then open the local address it prints.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:

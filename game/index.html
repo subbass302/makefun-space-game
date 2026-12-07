@@ -22,13 +22,15 @@
     and anomalies to chart them, scoop star cores for fuel, dodge asteroids and
     gravity wells, then slip through the jump gate. Every world carries a trait —
     rich seams refuel you, thin atmospheres chart fast, calm anchors pay bonus
-    score — and each sector posts a contract worth chasing. Every world you chart
+    score — and each sector posts a contract worth chasing. The route board prices
+    your next legs side by side (fuel, payout, risk) so every route is a decision
+    you can pin. Every world you chart
     without taking a hit raises your survey streak — up to ×2.5 score.</p>
     <div class="row">
       <button id="btn-start" class="primary">Launch survey</button>
       <button id="btn-howto">How to play</button>
     </div>
-    <p class="keys">WASD / arrows to fly · Shift boost · Space scan pulse · P pause · or hold the mouse to steer</p>
+    <p class="keys">WASD / arrows to fly · Shift boost · Space scan pulse · R pin route · P pause · or hold the mouse to steer</p>
     <p id="best-score" class="best"></p>
   </section>
 
@@ -37,7 +39,8 @@
     <ul class="howto">
       <li><b>Chart worlds:</b> stay inside the dashed ring around a planet or anomaly until the blue arc fills — your survey beam locks on while you hold position. Chart the sector quota to unlock the jump gate.</li>
       <li><b>World traits:</b> every world is labelled. <i>Rich seams</i> pay +14 fuel when charted, <i>thin atmospheres</i> chart 45% faster, <i>calm anchors</i> pay +80 score, and anomalies carry a <i>wild magnetosphere</i> worth +30 energy. Which world you chart first is a route decision, not a coin flip.</li>
-      <li><b>Route &amp; contract:</b> the HUD prices your next leg — target, distance, and the fuel it will roughly burn — and posts one optional contract per sector (chart an anomaly, clear with hull 80+, or scoop 3 cores) worth +300. The dashed line on the chart is that route.</li>
+      <li><b>Route board:</b> the panel prices your next candidate legs side by side — distance, fuel burned and fuel left on arrival, the score each world pays at your current streak, chart time, and the hazard risk along the corridor (rocks and gravity wells near the route). Press <b>R</b> to cycle the pin or <b>1–4</b> to pin a row: the pinned leg becomes your advertised route in the world, on the chart, and in the HUD. When the gate opens the board prices exiting now (the par bonus decays) against charting on for a bigger streak.</li>
+      <li><b>Route &amp; contract:</b> the HUD prices your next leg — target, distance, and the fuel it will roughly burn — and posts one optional contract per sector (chart an anomaly, clear with hull 80+, or scoop 3 cores) worth +300. The dashed lines on the chart are those candidate routes; amber is the one you are flying.</li>
       <li><b>Scan:</b> press Space for a pulse that reveals hidden anomalies (purple shimmers) and points you at them. Pulses cost energy and recharge.</li>
       <li><b>Star cores:</b> golden diamonds refill fuel and energy. Watch the fuel gauge — an empty tank means drifting, and drifting too long ends the run.</li>
       <li><b>Hazards:</b> asteroids and gravity wells damage the hull and reset your survey streak. A hit grants brief invulnerability, so one rock cannot grind you down.</li>
@@ -45,7 +48,7 @@
       <li><b>Refits:</b> clearing a sector earns a bonus (speed and hull count) and a choice of one upgrade — plating, engine, scanner, scoop, shield, or cells.</li>
       <li><b>Goal:</b> clear five sectors to reach the home beacon, then keep exploring in endless mode if you want a bigger chart.</li>
     </ul>
-    <p class="keys">Controls: WASD / arrow keys fly · Shift boost · Space scan · P or Esc pause · hold mouse to steer · touch joystick + buttons on phones. The edge arrow always points at your next objective; the minimap tracks worlds, cores, and the gate.</p>
+    <p class="keys">Controls: WASD / arrow keys fly · Shift boost · Space scan · R or 1–4 pin route · P or Esc pause · hold mouse to steer · touch joystick + buttons on phones. The edge arrow always points at your next objective; the minimap tracks worlds, cores, candidate routes, and the gate.</p>
     <button id="btn-back" class="primary">Back</button>
   </section>
 

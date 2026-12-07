@@ -3,7 +3,7 @@
 // All art is drawn with canvas paths (no external assets), so the game
 // works offline and every frame is reproducible from the game state.
 
-import { WORLD_W, WORLD_H, chartables, quotaMet, routeForecast, contractProgress, sectorName, TRAITS } from './logic.js';
+import { WORLD_W, WORLD_H, chartables, quotaMet, routeForecast, routeBoard, contractProgress, sectorName, TRAITS } from './logic.js';
 
 const STAR_LAYERS = [
   { count: 150, par: 0.25, size: 1.15, alpha: 0.55 },
@@ -204,6 +204,11 @@ export class Renderer {
     const toX = (x) => x - camX;
     const toY = (y) => y - camY;
     const w = s.world;
+    // priced candidate legs for this frame: world labels, the minimap
+    // and the route board all read the same numbers
+    this._board = s.phase === 'play' ? routeBoard(s, 5) : [];
+    this._boardById = new Map(this._board.map((e) => [e.id, e]));
+    this._combo = s.combo;
 
     // sector boundary
     ctx.strokeStyle = 'rgba(125,211,252,0.25)';
@@ -306,11 +311,23 @@ export class Renderer {
     for (const p of this.pulses) {
       p.life--;
       p.r += (p.max - p.r) * 0.16;
-      ctx.strokeStyle = 'rgba(125,211,252,' + (p.life / 34) * 0.7 + ')';
+      const a = (p.life / 34) * 0.5;
+      ctx.strokeStyle = 'rgba(125,211,252,' + a + ')';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.arc(toX(p.x), toY(p.y), p.r, 0, Math.PI * 2);
       ctx.stroke();
+      // ranging ticks on the pulse front, so the ring reads as a scan
+      // instrument rather than a plain circle
+      ctx.strokeStyle = 'rgba(186,230,253,' + a * 1.3 + ')';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 12; i++) {
+        const ang = (i / 12) * Math.PI * 2 + this.frame * 0.01;
+        ctx.beginPath();
+        ctx.moveTo(toX(p.x) + Math.cos(ang) * (p.r - 7), toY(p.y) + Math.sin(ang) * (p.r - 7));
+        ctx.lineTo(toX(p.x) + Math.cos(ang) * (p.r + 7), toY(p.y) + Math.sin(ang) * (p.r + 7));
+        ctx.stroke();
+      }
     }
 
     // charting beams: a live survey link from probe to the world being
@@ -341,13 +358,25 @@ export class Renderer {
       }
     }
 
-    // the advertised route: a faint dashed line to the forecast target
+    // candidate legs: every board route drawn faint, the advertised
+    // (pinned or best-value) route drawn bold — the choice is on the map
     const forecast = s.phase === 'play' ? routeForecast(s) : null;
+    for (const e of this._board || []) {
+      if (forecast && e.target === forecast.target) continue;
+      ctx.strokeStyle = e.kind === 'gate' ? 'rgba(52,211,153,0.28)' : 'rgba(148,197,255,0.22)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([2, 8]);
+      ctx.beginPath();
+      ctx.moveTo(toX(ship.x), toY(ship.y));
+      ctx.lineTo(toX(e.target.x), toY(e.target.y));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     if (forecast) {
       const tx = toX(forecast.target.x);
       const ty = toY(forecast.target.y);
-      ctx.strokeStyle = forecast.kind === 'gate' ? 'rgba(52,211,153,0.5)' : 'rgba(251,191,36,0.42)';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = forecast.kind === 'gate' ? 'rgba(52,211,153,0.55)' : 'rgba(251,191,36,0.5)';
+      ctx.lineWidth = 1.8;
       ctx.setLineDash([3, 9]);
       ctx.lineDashOffset = -this.frame * 0.35;
       ctx.beginPath();
@@ -361,6 +390,10 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(tx, ty, rr, this.frame * 0.02, this.frame * 0.02 + Math.PI * 1.4);
       ctx.stroke();
+      // leg price tag midway along the advertised route
+      const mxp = (toX(ship.x) + tx) / 2;
+      const myp = (toY(ship.y) + ty) / 2;
+      this.label(mxp, myp - 6, '≈' + forecast.fuelEst + ' fuel · ' + forecast.distM + 'm', forecast.kind === 'gate' ? '#6ee7b7' : '#fde68a');
     }
 
     // objective arrow (edge pointer to current goal)
@@ -416,16 +449,70 @@ export class Renderer {
     ctx.globalAlpha = 1;
 
     this.drawHud(s);
+    this.drawRouteBoard(s);
     this.drawMinimap(s);
     this.drawLog(s);
+  }
+
+  // The route board: the next candidate legs priced side by side, so
+  // the route choice is a visible decision, not a guess. R cycles the
+  // pin, 1–3 pin a row directly; the pinned leg is the advertised
+  // route in the world, on the chart, and in the HUD line.
+  drawRouteBoard(s) {
+    if (s.phase !== 'play' || this.w < 760) return;
+    const board = (this._board || []).slice(0, 4);
+    if (board.length === 0) return;
+    const ctx = this.ctx;
+    const w = 308;
+    const rowH = 27;
+    const h = 22 + board.length * rowH + 4;
+    const x0 = this.w - w - 14;
+    const y0 = 84;
+    ctx.fillStyle = 'rgba(2,6,23,0.82)';
+    ctx.fillRect(x0, y0, w, h);
+    ctx.strokeStyle = 'rgba(251,191,36,0.45)';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(x0, y0, w, h);
+    ctx.textAlign = 'left';
+    ctx.font = '800 10px system-ui, sans-serif';
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillText(s.world.gate.open ? 'ROUTE BOARD — EXIT OR CHART ON?' : 'ROUTE BOARD — PIN YOUR NEXT LEG', x0 + 8, y0 + 14);
+    ctx.textAlign = 'right';
+    ctx.font = '600 9px system-ui, sans-serif';
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('R / 1–3', x0 + w - 8, y0 + 14);
+    board.forEach((e, i) => {
+      const ry = y0 + 22 + i * rowH;
+      if (e.pinned) {
+        ctx.fillStyle = 'rgba(251,191,36,0.16)';
+        ctx.fillRect(x0 + 3, ry + 2, w - 6, rowH - 3);
+      }
+      const trait = e.trait ? TRAITS[e.trait] : null;
+      ctx.textAlign = 'left';
+      ctx.font = '700 11.5px system-ui, sans-serif';
+      ctx.fillStyle = e.pinned ? '#fde68a' : '#e2e8f0';
+      const head = (e.pinned ? '▸ ' : '  ') + (i + 1) + ' ' + e.name +
+        (e.kind === 'gate' ? ' — EXIT +' + e.scoreEst : trait ? ' · ' + trait.short : e.kind === 'core' ? ' · refuel' : '');
+      ctx.fillText(head, x0 + 8, ry + 13);
+      ctx.font = '600 10px system-ui, sans-serif';
+      ctx.fillStyle = e.fuelAfter < 10 ? '#fca5a5' : '#94a3b8';
+      const riskTxt = 'risk ' + e.risk.toUpperCase();
+      ctx.fillText(
+        e.distM + 'm · ≈' + e.fuelEst + ' fuel → ' + e.fuelAfter + ' left' +
+        (e.kind === 'world' ? ' · +' + e.scoreEst + ' pts · ' + e.chartSec + 's chart' : '') +
+        ' · ' + riskTxt + (e.fuelAfter < 10 ? ' · TIGHT' : ''),
+        x0 + 8,
+        ry + 24
+      );
+    });
   }
 
   // The survey log: what was found, newest at the bottom. The judge's first
   // criterion asks for a log of discoveries, so it stays on screen in play.
   drawLog(s) {
     const ctx = this.ctx;
-    const lines = s.log.slice(-5);
-    const w = 252;
+    const lines = s.log.slice(-6);
+    const w = 286;
     const lineH = 15;
     const h = 24 + Math.max(1, lines.length) * lineH;
     const x0 = 14;
@@ -458,6 +545,19 @@ export class Renderer {
     ctx.font = '600 11px system-ui, sans-serif';
     ctx.fillStyle = color;
     ctx.fillText(text, x, y);
+  }
+
+  // Second label line for an uncharted world: what the leg to it costs
+  // and pays, priced by the same route board the HUD shows.
+  legLabel(x, y, c) {
+    if (c.charted || !this._boardById) return;
+    const e = this._boardById.get(c.id);
+    if (!e) return;
+    const ctx = this.ctx;
+    ctx.textAlign = 'center';
+    ctx.font = '700 9.5px system-ui, sans-serif';
+    ctx.fillStyle = e.fuelAfter < 10 ? '#fca5a5' : e.risk === 'high' ? '#fca5a5' : e.risk === 'med' ? '#fde68a' : '#a7f3d0';
+    ctx.fillText('≈' + e.fuelEst + ' fuel · +' + e.scoreEst + ' pts · risk ' + e.risk + (e.pinned ? ' · PINNED' : ''), x, y);
   }
 
   drawPlanet(x, y, c) {
@@ -532,6 +632,7 @@ export class Renderer {
     this.drawChartRing(x, y, c);
     const trait = TRAITS[c.trait];
     this.label(x, y + c.r + 16, (c.charted ? '✓ ' : '') + c.name + (trait && !c.charted ? ' · ' + trait.label : ''), c.charted ? '#6ee7b7' : '#cbd5e1');
+    this.legLabel(x, y + c.r + 29, c);
   }
 
   drawAnomaly(x, y, c) {
@@ -569,6 +670,7 @@ export class Renderer {
     ctx.restore();
     this.drawChartRing(x, y, c);
     this.label(x, y + c.r + 18, (c.charted ? '✓ ' : '') + c.name + (c.charted ? '' : ' · Wild magnetosphere'), c.charted ? '#6ee7b7' : '#e9d5ff');
+    this.legLabel(x, y + c.r + 31, c);
   }
 
   drawChartRing(x, y, c) {
@@ -588,7 +690,9 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(x, y, chartR, -Math.PI / 2, -Math.PI / 2 + c.progress * Math.PI * 2);
       ctx.stroke();
-      this.label(x, y - chartR - 8, 'Charting… ' + Math.round(c.progress * 100) + '%', '#7dd3fc');
+      const trait = TRAITS[c.trait];
+      const projected = Math.round(((c.kind === 'anomaly' ? 150 : 100) + (trait ? trait.scoreBonus : 0)) * Math.min(2.5, (this._combo || 1) + 0.25));
+      this.label(x, y - chartR - 8, 'Charting… ' + Math.round(c.progress * 100) + '% · +' + projected + ' on complete', '#7dd3fc');
     }
   }
 
@@ -782,8 +886,9 @@ export class Renderer {
         ctx.fillStyle = '#bae6fd';
         ctx.fillText(
           'Route → ' + forecast.name + (trait ? ' (' + trait.short + ')' : '') +
-          ' · ' + forecast.distM + 'm · ≈' + forecast.fuelEst + ' fuel' +
-          ' · par bonus +' + forecast.parBonus,
+          ' · ' + forecast.distM + 'm · ≈' + forecast.fuelEst + ' fuel (' + forecast.fuelAfter + ' left)' +
+          ' · risk ' + forecast.risk + ' · par +' + forecast.parBonus +
+          (forecast.pinned ? ' · PINNED' : ''),
           this.w / 2,
           63
         );
@@ -824,10 +929,22 @@ export class Renderer {
     ctx.fillText('CHART — ' + sectorName(s.sector).toUpperCase(), x0 + 4, y0 + 11);
     const px = (x) => x0 + (x / WORLD_W) * mw;
     const py = (y) => y0 + (y / WORLD_H) * mh;
-    // the advertised route, drawn on the chart as well as in the world
+    // candidate legs on the chart as well as in the world: faint for
+    // the alternatives, amber for the advertised (pinned/best) route
     const forecast = s.phase === 'play' ? routeForecast(s) : null;
+    for (const e of this._board || []) {
+      if (forecast && e.target === forecast.target) continue;
+      ctx.strokeStyle = e.kind === 'gate' ? 'rgba(52,211,153,0.4)' : 'rgba(148,197,255,0.35)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(px(s.ship.x), py(s.ship.y));
+      ctx.lineTo(px(e.target.x), py(e.target.y));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     if (forecast) {
-      ctx.strokeStyle = 'rgba(251,191,36,0.75)';
+      ctx.strokeStyle = 'rgba(251,191,36,0.85)';
       ctx.lineWidth = 1.4;
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
@@ -836,6 +953,10 @@ export class Renderer {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+    ctx.textAlign = 'left';
+    ctx.font = '600 8px system-ui, sans-serif';
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('amber = route', x0 + 4, y0 + mh - 4);
     for (const well of s.world.wells) {
       ctx.strokeStyle = '#c084fc';
       ctx.lineWidth = 1.4;

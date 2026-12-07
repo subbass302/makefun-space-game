@@ -4,6 +4,7 @@
 import {
   createGame, startRun, step, chooseUpgrade, continueEndless,
   autopilotInput, UPGRADES, SECTORS_TO_WIN, sectorName, contractProgress,
+  cyclePin, pinTarget, routeBoard, routeForecast,
 } from './logic.js';
 import { Renderer } from './render.js';
 import { stageShot } from './shots.js';
@@ -85,6 +86,18 @@ export function boot() {
       e.preventDefault();
     }
     if (e.code === 'KeyP' || e.code === 'Escape') togglePause();
+    if (state.phase === 'play' && (e.code === 'KeyR' || e.code === 'Tab')) {
+      e.preventDefault();
+      const entry = cyclePin(state);
+      if (entry) banner('Route pinned: ' + entry.name + ' · ≈' + entry.fuelEst + ' fuel · risk ' + entry.risk, 1600);
+    }
+    if (state.phase === 'play' && ['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
+      const board = routeBoard(state, 4);
+      const entry = board[Number(e.code.slice(-1)) - 1];
+      if (entry && pinTarget(state, entry.id)) {
+        banner('Route pinned: ' + entry.name + ' · ≈' + entry.fuelEst + ' fuel · risk ' + entry.risk, 1600);
+      }
+    }
     if (state.phase === 'start' && (e.code === 'Enter' || e.code === 'Space')) begin();
     if (state.phase === 'upgrade') {
       const n = Number(e.key);
@@ -353,5 +366,5 @@ export function boot() {
   requestAnimationFrame(frame);
 
   // expose for headless checks
-  window.__nebula = { state, renderer, autopilotInput, step, startRun, chooseUpgrade };
+  window.__nebula = { state, renderer, autopilotInput, step, startRun, chooseUpgrade, routeBoard, routeForecast, cyclePin, pinTarget };
 }

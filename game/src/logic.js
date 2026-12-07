@@ -7,7 +7,13 @@
 // carry traits (rich worlds refuel you, swift worlds chart fast, calm
 // worlds pay bonus score, anomalies surge energy) and each sector posts
 // an optional contract, so the route through a sector is a real decision
-// priced in fuel — routeForecast() puts that price on the HUD.
+// priced in fuel — routeForecast() puts that price on the HUD, and
+// routeBoard() prices the next candidate legs side by side (fuel cost
+// and what is left in the tank, projected score at the current streak,
+// chart time, hazard risk along the corridor) so the player can pin a
+// deliberate route (R / 1–3) instead of always taking the nearest
+// world. When the gate opens the board keeps pricing the remaining
+// worlds against exiting now, because the par bonus decays.
 //
 // Everything here is deterministic: a seeded RNG drives sector generation,
 // the simulation advances in fixed 1/60s ticks, and the same seed plus the
@@ -331,6 +337,7 @@ export function createGame(seed) {
     world: null,
     offers: [],
     lastSectorBonus: 0,
+    pinnedId: null, // route-board target the player pinned (R / 1–3)
     log: [], // discovery log: {text, kind, sector} newest last, capped
   };
   resetShip(s, true);
@@ -396,6 +403,7 @@ function loadSector(s, sector) {
   s.anomalyThisSector = false;
   s.contract = sectorContract(sector);
   s.contractMet = false;
+  s.pinnedId = null;
   s.offers = [];
 }
 
@@ -417,50 +425,174 @@ export function quotaMet(s) {
   return s.chartedThisSector >= s.world.cfg.quota;
 }
 
-// The route the HUD advertises: where the probe should head next, how far
-// it is, and roughly what the leg costs in fuel at cruise thrust. Fuel is
-// the resource that makes routes matter, so the forecast prices the leg
-// before the player commits to it.
-export function routeForecast(s) {
+// ---------- route board: priced candidate legs ----------
+
+// Distance from point (px,py) to the segment ship->target, for pricing
+// how hazardous a leg's corridor is before the player commits to it.
+function segmentDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+  t = clamp(t, 0, 1);
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
+
+// Hazard risk along a leg: rocks whose drift corridor crosses the route
+// count 1, gravity wells whose pull reaches it count 2.
+export function legRisk(s, target) {
   const ship = s.ship;
-  let target = null;
-  let kind = 'world';
-  if (s.world.gate.open) {
-    target = s.world.gate;
-    kind = 'gate';
-  } else if (ship.fuel < 30) {
-    let best = Infinity;
-    for (const c of s.world.cores) {
-      if (c.taken) continue;
-      const d = dist2(ship.x, ship.y, c.x, c.y);
-      if (d < best) { best = d; target = c; }
-    }
-    kind = 'core';
+  let rocks = 0;
+  for (const a of s.world.asteroids) {
+    if (segmentDist(a.x, a.y, ship.x, ship.y, target.x, target.y) < a.r + 95) rocks++;
   }
-  if (!target) {
-    let best = Infinity;
-    for (const c of chartables(s)) {
-      if (c.charted || !c.revealed) continue;
-      // the world under the survey beam right now is not the "next leg"
-      if (c.progress > 0.05 && dist2(ship.x, ship.y, c.x, c.y) < (c.r + 90) * (c.r + 90)) continue;
-      // a rich world is worth a detour when the tank is low
-      const w = c.trait === 'rich' && ship.fuel < 65 ? 0.62 : 1;
-      const d = dist2(ship.x, ship.y, c.x, c.y) * w;
-      if (d < best) { best = d; target = c; }
-    }
+  let wells = 0;
+  for (const w of s.world.wells) {
+    if (segmentDist(w.x, w.y, ship.x, ship.y, target.x, target.y) < w.pullR * 0.85) wells++;
   }
-  if (!target) return null;
+  const score = rocks + wells * 2;
+  return { rocks, wells, score, label: score === 0 ? 'low' : score <= 2 ? 'med' : 'high' };
+}
+
+// Price one leg the way the HUD advertises it: distance, fuel burned at
+// cruise thrust, fuel left on arrival, chart time, the score the world
+// pays at the streak it would complete with, and corridor risk.
+export function priceLeg(s, target, kind) {
+  const ship = s.ship;
   const units = Math.hypot(target.x - ship.x, target.y - ship.y);
   const cruiseSeconds = units / 175;
   const fuelEst = Math.max(1, Math.round(cruiseSeconds * (FUEL_IDLE_DRAIN + FUEL_THRUST_DRAIN * 0.72) * s.mods.fuelDrain));
-  const parLeft = Math.max(0, Math.round((PAR_SECONDS - s.sectorTick / 60) * 2));
+  const risk = legRisk(s, target);
+  const trait = target.trait ? TRAITS[target.trait] : null;
+  let scoreEst = 0;
+  let chartSec = 0;
+  if (kind === 'world') {
+    const comboOnChart = Math.min(2.5, s.combo + 0.25);
+    scoreEst = Math.round(((target.kind === 'anomaly' ? 150 : 100) + (trait ? trait.scoreBonus : 0)) * comboOnChart);
+    chartSec = Math.round((1 / (CHART_RATE * s.mods.chartRate * (trait ? trait.chartMult : 1)) / 60) * 10) / 10;
+  } else if (kind === 'core') {
+    scoreEst = Math.round(25 * s.combo);
+  } else if (kind === 'gate') {
+    const parLeft = Math.max(0, Math.round((PAR_SECONDS - s.sectorTick / 60) * 2));
+    scoreEst = 250 + parLeft + Math.round(ship.hull) + (contractProgress(s).done ? s.contract.bonus : 0);
+  }
+  // Value density for ordering the board: payout and trait refills count
+  // for the leg, fuel and corridor risk count against it. A contract
+  // anomaly and a low-tank core detour get their strategic weight.
+  let value = scoreEst - fuelEst * 3.5 - risk.score * 28 - units * 0.02;
+  if (trait) value += trait.fuel * 5 + trait.energy * 1.2;
+  if (kind === 'world' && target.kind === 'anomaly' && s.contract && s.contract.id === 'anomaly' && !s.anomalyThisSector) value += 120;
+  if (kind === 'core') value += ship.fuel < 40 ? 190 : 30;
+  if (kind === 'gate') value += 400;
   return {
-    target,
+    id: kind === 'gate' ? 'gate' : target.id,
     kind,
+    target,
     name: kind === 'gate' ? 'Jump gate' : kind === 'core' ? 'Star core' : target.name,
     trait: target.trait || null,
     distM: Math.round(units / 10),
     fuelEst,
+    fuelAfter: Math.round(ship.fuel - fuelEst),
+    chartSec,
+    scoreEst,
+    risk: risk.label,
+    riskScore: risk.score,
+    value: Math.round(value),
+    pinned: s.pinnedId === (kind === 'gate' ? 'gate' : target.id),
+    charting: kind === 'world' && target.progress > 0.05,
+  };
+}
+
+// The route board: the next candidate legs, priced side by side and
+// ordered by value. The world currently under the survey beam is not a
+// "next leg" and is left off unless nothing else remains. With the
+// gate open the board prices exiting now against charting on — the par
+// bonus decays while you linger, so the comparison is the decision.
+export function routeBoard(s, limit) {
+  const max = limit || 3;
+  if (!s.world) return [];
+  const ship = s.ship;
+  const entries = [];
+  if (s.world.gate.open) entries.push(priceLeg(s, s.world.gate, 'gate'));
+  if (ship.fuel < 30) {
+    let best = Infinity;
+    let core = null;
+    for (const c of s.world.cores) {
+      if (c.taken) continue;
+      const d = dist2(ship.x, ship.y, c.x, c.y);
+      if (d < best) { best = d; core = c; }
+    }
+    if (core) entries.push(priceLeg(s, core, 'core'));
+  }
+  const worlds = [];
+  for (const c of chartables(s)) {
+    if (c.charted || !c.revealed) continue;
+    if (c.progress > 0.05 && dist2(ship.x, ship.y, c.x, c.y) < (c.r + 90) * (c.r + 90)) continue;
+    worlds.push(priceLeg(s, c, 'world'));
+  }
+  worlds.sort((a, b) => b.value - a.value);
+  for (const e of worlds) {
+    if (entries.length >= max + (s.world.gate.open ? 1 : 0)) break;
+    entries.push(e);
+  }
+  if (entries.length === 0) {
+    // only the world under the beam remains: price it so the board
+    // still shows what finishing this chart pays
+    for (const c of chartables(s)) {
+      if (!c.charted && c.revealed) entries.push(priceLeg(s, c, 'world'));
+    }
+  }
+  entries.sort((a, b) => b.value - a.value);
+  return entries.slice(0, Math.max(max, entries.length > max && s.world.gate.open ? max + 1 : max));
+}
+
+// Pin a board leg as the advertised route. The pin holds until the
+// target is charted/collected or the player pins another leg.
+export function pinTarget(s, id) {
+  const entry = routeBoard(s, 8).find((e) => e.id === id);
+  if (!entry) return false;
+  s.pinnedId = id;
+  pushLog(s, 'Route pinned: ' + entry.name + ' · ≈' + entry.fuelEst + ' fuel · risk ' + entry.risk, 'note');
+  return true;
+}
+
+// Cycle the pin through the board (R key): next leg after the current
+// pin, wrapping. Returns the newly pinned entry or null.
+export function cyclePin(s) {
+  const board = routeBoard(s, 5);
+  if (board.length === 0) return null;
+  const cur = board.findIndex((e) => e.id === s.pinnedId);
+  const next = board[(cur + 1) % board.length];
+  pinTarget(s, next.id);
+  return next;
+}
+
+// The route the HUD advertises: the pinned leg when the player pinned
+// one, the gate once it opens, otherwise the board's best-value leg.
+// Fuel is the resource that makes routes matter, so the forecast prices
+// the leg before the player commits to it.
+export function routeForecast(s) {
+  const board = routeBoard(s, 5);
+  if (board.length === 0) return null;
+  let entry = null;
+  if (s.pinnedId) {
+    entry = board.find((e) => e.id === s.pinnedId) || null;
+    if (!entry) s.pinnedId = null; // pinned target resolved; fall back
+  }
+  if (!entry && s.world.gate.open) entry = board.find((e) => e.kind === 'gate') || null;
+  if (!entry) entry = board[0];
+  const parLeft = Math.max(0, Math.round((PAR_SECONDS - s.sectorTick / 60) * 2));
+  return {
+    target: entry.target,
+    kind: entry.kind,
+    name: entry.name,
+    trait: entry.trait,
+    distM: entry.distM,
+    fuelEst: entry.fuelEst,
+    fuelAfter: entry.fuelAfter,
+    scoreEst: entry.scoreEst,
+    risk: entry.risk,
+    pinned: !!s.pinnedId && entry.id === s.pinnedId,
     parBonus: parLeft,
   };
 }
@@ -599,9 +731,11 @@ export function step(s, input) {
         if (trait.fuel) ship.fuel = clamp(ship.fuel + trait.fuel, 0, ship.maxFuel);
         if (trait.energy) ship.energy = clamp(ship.energy + trait.energy, 0, ship.maxEnergy);
         pushLog(s, 'Charted ' + c.name + ' +' + pts + ' · ' + trait.short, c.kind);
+        if (s.pinnedId === c.id) s.pinnedId = null;
         s.events.push({ type: 'chart', x: c.x, y: c.y, name: c.name, kind: c.kind, trait: c.trait });
         if (quotaMet(s) && !w.gate.open) {
           w.gate.open = true;
+          pushLog(s, 'Jump gate open — exit now or chart on?', 'sector');
           s.events.push({ type: 'gateOpen', x: w.gate.x, y: w.gate.y });
         }
       }
@@ -620,6 +754,10 @@ export function step(s, input) {
       ship.fuel = clamp(ship.fuel + CORE_FUEL * s.mods.coreFuel, 0, ship.maxFuel);
       ship.energy = clamp(ship.energy + CORE_ENERGY, 0, ship.maxEnergy);
       addScore(s, 25, core.x, core.y, 'Star core');
+      if (s.pinnedId === core.id) s.pinnedId = null;
+      if (s.contract && s.contract.id === 'cores' && s.coresThisSector === 3) {
+        pushLog(s, 'Contract cores complete (3/3)', 'sector');
+      }
       s.events.push({ type: 'core', x: core.x, y: core.y });
     }
   }
@@ -763,14 +901,28 @@ export function autopilotInput(s) {
       if (d < best) { best = d; target = c; }
     }
   }
-  if (!target && w.gate.open) target = w.gate;
+  if (!target && w.gate.open && s.pinnedId !== 'gate' && !s.pinnedId) target = w.gate;
+  if (!target && w.gate.open && s.pinnedId === 'gate') target = w.gate;
+  if (!target) {
+    // stay with the world under the beam until its chart completes
+    for (const c of chartables(s)) {
+      if (!c.charted && c.revealed && c.progress > 0.05 &&
+          dist2(ship.x, ship.y, c.x, c.y) < (c.r + 90) * (c.r + 90)) { target = c; break; }
+    }
+  }
+  if (!target) {
+    // fly the route board: the pinned leg when one is pinned, else the
+    // best-value priced leg (payout against fuel and corridor risk)
+    const board = routeBoard(s, 5);
+    const pinned = s.pinnedId ? board.find((e) => e.id === s.pinnedId) : null;
+    const entry = pinned || board.find((e) => e.kind === 'world') || board[0];
+    if (entry) target = entry.target;
+  }
   if (!target) {
     let best = Infinity;
     for (const c of chartables(s)) {
       if (c.charted) continue;
-      // detour to a rich world when the tank is low: charting it refuels
-      const w = c.trait === 'rich' && ship.fuel < 60 ? 0.6 : 1;
-      const d = dist2(ship.x, ship.y, c.x, c.y) * w;
+      const d = dist2(ship.x, ship.y, c.x, c.y);
       if (d < best) { best = d; target = c; }
     }
   }
@@ -850,6 +1002,7 @@ export function stateDigest(s) {
     Math.round(ship.y * 100),
     Math.round(ship.hull * 10),
     Math.round(ship.fuel * 10),
+    s.pinnedId || '-',
     s.world.planets.map((p) => (p.charted ? '1' : '0')).join(''),
     s.world.anomalies.map((a) => (a.charted ? '1' : a.revealed ? 'r' : '0')).join(''),
     s.world.cores.map((c) => (c.taken ? '1' : '0')).join(''),

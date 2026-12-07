@@ -3,7 +3,7 @@
 // seed always produces the same frame. Used via ?shot=play|start|howto|
 // upgrade|win|over&seed=N.
 
-import { startRun, step, autopilotInput, chooseUpgrade } from './logic.js';
+import { startRun, step, autopilotInput, chooseUpgrade, routeBoard, pinTarget } from './logic.js';
 
 function playTicks(state, ticks, renderer) {
   for (let i = 0; i < ticks; i++) {
@@ -41,41 +41,64 @@ export function stageShot(state, shot, renderer) {
     return state;
   }
   if (shot === 'play') {
-    // Cover frame, Sector 2: two worlds charted (so the survey log has
-    // trait entries), the probe mid-chart on the next world with its
-    // survey beam up, a gravity well and a revealed anomaly in reach,
-    // and a fresh scan pulse still expanding. Everything is reached by
-    // flying the autopilot through Sector 1 and into Sector 2.
+    // Cover frame: the densest genuine decision moment the autopilot
+    // flies through in Sectors 3–4 — probe mid-chart with its survey
+    // beam up, several priced candidate legs in frame at once, a
+    // gravity well and star cores in reach, and the second board leg
+    // pinned so the route board shows a deliberate choice. The search
+    // scores every mid-chart frame and keeps the best state snapshot;
+    // the pin is the same pinTarget() a player makes with R / 1–3.
     startRun(state);
+    let best = null;
+    let bestScore = -1;
     let guard = 0;
-    while (guard < 200000) {
+    while (guard < 60000) {
       if (state.phase === 'upgrade') {
+        if (state.sector >= 4) break;
         chooseUpgrade(state, state.offers[0]);
         continue;
       }
       if (state.phase !== 'play') break;
       step(state, autopilotInput(state));
       guard++;
-      if (state.sector < 2) continue;
-      const midChart = state.world.planets.concat(state.world.anomalies).some(
-        (c) => !c.charted && c.revealed && c.progress > 0.22
-      );
-      if (!midChart || state.chartedThisSector < 2) continue;
+      if (state.sector < 3) continue;
       const ship = state.ship;
-      // a gravity well inside the 1280×480 frame (ship rides near centre)
-      const wellInFrame = state.world.wells.some(
-        (w) => Math.abs(w.x - ship.x) < 580 && Math.abs(w.y - ship.y) < 215
+      const charting = state.world.planets.concat(state.world.anomalies).find(
+        (c) => !c.charted && c.revealed && c.progress > 0.2 && c.progress < 0.65
       );
-      if (wellInFrame) break;
-      if (guard > 60000) break; // fall back to any mid-chart frame
+      if (!charting || state.chartedThisSector < 2) continue;
+      const inFrame = (o) => Math.abs(o.x - ship.x) < 600 && Math.abs(o.y - ship.y) < 220;
+      const worlds = state.world.planets.concat(state.world.anomalies).filter(
+        (c) => c.revealed && inFrame(c)
+      ).length;
+      const cores = state.world.cores.filter((c) => !c.taken && inFrame(c)).length;
+      const well = state.world.wells.some(inFrame) ? 1 : 0;
+      const rocks = state.world.asteroids.filter(inFrame).length;
+      const board = routeBoard(state, 5);
+      if (board.length < 3) continue;
+      const score = worlds * 3 + cores * 2 + well * 3 + Math.min(rocks, 4) +
+        board.length * 2 + state.chartedThisSector + state.combo +
+        (ship.fuel < 90 ? 1 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = structuredClone(state);
+      }
     }
-    // Final approach on camera: trail builds, then a scan pulse fires a
-    // few ticks before the still so the ring is mid-expansion.
+    if (best) {
+      for (const k of Object.keys(state)) delete state[k];
+      Object.assign(state, best);
+    }
+    // Pin the board's second leg: the cover shows a chosen route, not
+    // just the default one, and the pin lands in the survey log.
+    const board = routeBoard(state, 5);
+    if (board.length >= 2) pinTarget(state, board[1].id);
+    // Final approach on camera: trail builds, then a scan pulse fires
+    // a few ticks before the still so the ring is mid-expansion.
     if (renderer) {
       renderer.camX = Math.max(0, Math.min(2400 - renderer.w, state.ship.x - renderer.w / 2));
       renderer.camY = Math.max(0, Math.min(1600 - renderer.h, state.ship.y - renderer.h / 2));
     }
-    drawTicks(state, 26, renderer, 22);
+    drawTicks(state, 24, renderer, 20);
     return state;
   }
   if (shot === 'upgrade') {
